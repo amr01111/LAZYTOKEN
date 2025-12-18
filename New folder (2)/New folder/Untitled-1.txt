@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.5.10;
+
+/*
+  Educational TRC-20 "stable-like" token for TRON (TVM).
+  - Solidity ^0.5.10 (compatible with many Tron compilers)
+  - decimals = 6 (like many stablecoins)
+  - Basic TRC-20 functions: transfer, approve, transferFrom
+  - Owner controls: mint, burn, pause, blacklist
+  - NOT the official Tether/USDT contract
+*/
+
+library SafeMath {
+    function add(uint256 a, uint256 b) internal pure returns (uint256) {
+        uint256 c = a + b; require(c >= a, "add overflow"); return c;
+    }
+    function sub(uint256 a, uint256 b) internal pure returns (uint256) {
+        require(b <= a, "sub underflow"); return a - b;
+    }
+    function mul(uint256 a, uint256 b) internal pure returns (uint256) {
+        if (a == 0) return 0; uint256 c = a * b; require(c / a == b, "mul overflow"); return c;
+    }
+    function div(uint256 a, uint256 b) internal pure returns (uint256) {
+        require(b > 0, "div by zero"); return a / b;
+    }
+}
+
+contract Ownable {
+    address public owner;
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+
+    constructor() public {
+        owner = msg.sender;
+        emit OwnershipTransferred(address(0), owner);
+    }
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "only owner");
+        _;
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        require(newOwner != address(0), "zero address");
+        emit OwnershipTransferred(owner, newOwner);
+        owner = newOwner;
+    }
+}
+
+contract Pausable is Ownable {
+    bool public paused = false;
+    event Paused(address indexed by);
+    event Unpaused(address indexed by);
+
+    modifier whenNotPaused() {
+        require(!paused, "paused");
+        _;
+    }
+
+    function pause() external onlyOwner {
+        paused = true;
+        emit Paused(msg.sender);
+    }
+
+    function unpause() external onlyOwner {
+        paused = false;
+        emit Unpaused(msg.sender);
+    }
+}
+
+contract Blacklist is Ownable {
+    mapping(address => bool) public blacklisted;
+    event Blacklisted(address indexed account);
+    event UnBlacklisted(address indexed account);
+
+    modifier notBlacklisted(address account) {
+        require(!blacklisted[account], "blacklisted");
+        _;
+    }
+
+    function addToBlacklist(address account) external onlyOwner {
+        blacklisted[account] = true;
+        emit Blacklisted(account);
+    }
+
+    function removeFromBlacklist(address account) external onlyOwner {
+        blacklisted[account] = false;
+        emit UnBlacklisted(account);
+    }
+}
+
+contract TRC20Educational is Pausable, Blacklist {
+    using SafeMath for uint256;
+
+    string public name;
+    string public symbol;
+    uint8  public decimals;
+    uint256 public totalSupply;
+
+    mapping(address => uint256)                       public balanceOf;
+    mapping(address => mapping(address => uint256))   public allowance;
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+    event Approval(address indexed owner, address indexed spender, uint256 value);
+    event Mint(address indexed to, uint256 amount);
+    event Burn(address indexed from, uint256 amount);
+
+    /*
+      constructor params:
+        _name        - token name (string)
+        _symbol      - token symbol (string)
+        _initialSupplyWhole - initial supply in whole tokens (not scaled). e.g. 1000 means 1000 * 10^decimals
+    */
+    constructor(string memory _name, string memory _symbol, uint256 _initialSupplyWhole) public {
+        name = _name;
+        symbol = _symbol;
+        decimals = 6; // educational: match common stablecoin precision
+        uint256 scaled = _initialSupplyWhole.mul(10 ** uint256(decimals));
+        totalSupply = scaled;
+        if (scaled > 0) {
+            balanceOf[msg.sender] = scaled;
+            emit Transfer(address(0), msg.sender, scaled);
+            emit Mint(msg.sender, scaled);
+        }
+    }
+
+    // --- Internal transfer with checks ---
+    function _transfer(address _from, address _to, uint256 _value) internal whenNotPaused notBlacklisted(_from) notBlacklisted(_to) {
+        require(_to != address(0), "zero address");
+        require(balanceOf[_from] >= _value, "insufficient balance");
+        balanceOf[_from] = balanceOf[_from].sub(_value);
+        balanceOf[_to]   = balanceOf[_to].add(_value);
+        emit Transfer(_from, _to, _value);
+    }
+
+    // --- TRC20 standard functions ---
+    function transfer(address _to, uint256 _value) external returns (bool) {
+        _transfer(msg.sender, _to, _value);
+        return true;
+    }
+
+    function approve(address _spender, uint256 _value) external returns (bool) {
+        allowance[msg.sender][_spender] = _value;
+        emit Approval(msg.sender, _spender, _value);
+        return true;
+    }
+
+    function transferFrom(address _from, address _to, uint256 _value) external returns (bool) {
+        require(allowance[_from][msg.sender] >= _value, "allowance too low");
+        allowance[_from][msg.sender] = allowance[_from][msg.sender].sub(_value);
+        _transfer(_from, _to, _value);
+        return true;
+    }
+
+    // --- Owner administrative functions (educational) ---
+    function mint(address _to, uint256 _amount) external onlyOwner whenNotPaused notBlacklisted(_to) {
+        require(_to != address(0), "zero address");
+        balanceOf[_to] = balanceOf[_to].add(_amount);
+        totalSupply = totalSupply.add(_amount);
+        emit Transfer(address(0), _to, _amount);
+        emit Mint(_to, _amount);
+    }
+
+    // burn from an address (owner-only) — shows centralized control like some stablecoins
+    function burn(address _from, uint256 _amount) external onlyOwner whenNotPaused notBlacklisted(_from) {
+        require(balanceOf[_from] >= _amount, "insufficient balance");
+        balanceOf[_from] = balanceOf[_from].sub(_amount);
+        totalSupply = totalSupply.sub(_amount);
+        emit Transfer(_from, address(0), _amount);
+        emit Burn(_from, _amount);
+    }
+
+    // allow owner to change token metadata (educational)
+    function setTokenMeta(string calldata _name, string calldata _symbol, uint8 _decimals) external onlyOwner {
+        name = _name;
+        symbol = _symbol;
+        decimals = _decimals;
+    }
+
+    // Rescue accidentally-sent TRX from contract (educational)
+    function rescueTRX(address payable _to, uint256 _amount) external onlyOwner {
+        require(_to != address(0), "zero address");
+        _to.transfer(_amount);
+    }
+
+    // Rescue other TRC20 tokens accidentally sent to this contract (educational)
+    function rescueTRC20(address _token, address _to, uint256 _amount) external onlyOwner {
+        require(_token != address(this), "cannot rescue this token");
+        (bool ok, ) = _token.call(abi.encodeWithSignature("transfer(address,uint256)", _to, _amount));
+        require(ok, "rescue failed");
+    }
+
+    // allow contract to receive TRX
+    function() external payable {}
+}
