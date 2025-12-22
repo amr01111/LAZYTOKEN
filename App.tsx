@@ -11,7 +11,7 @@ import { INITIAL_CONFIG, INITIAL_TASKS, INITIAL_PUZZLE, TRANSLATIONS } from './c
 import { GameState, TabView, Task } from './types';
 import { playSuccessSound, toggleBackgroundMusic, playClickSound } from './utils/audio';
 
-const API_URL = '/api.php'; // تأكد من رفع ملف api.php في نفس المجلد
+const API_URL = '/api.php'; // Ensure api.php is available at project root or proxied during dev
 const USER_ID = "user_" + (localStorage.getItem('user_id') || Math.random().toString(36).substr(2, 9));
 if(!localStorage.getItem('user_id')) localStorage.setItem('user_id', USER_ID.replace('user_', ''));
 
@@ -33,7 +33,19 @@ const App = () => {
 
   const t = TRANSLATIONS.en;
 
-  // Sync with Server on Load
+  // Helper to safely parse JSON responses
+  const safeParseJson = async (res: Response) => {
+    try {
+      const text = await res.text();
+      if (!text) return null;
+      return JSON.parse(text);
+    } catch (e) {
+      console.warn('Failed to parse JSON response', e);
+      return null;
+    }
+  };
+
+  // Sync with Server on Load (graceful)
   useEffect(() => {
     const fetchData = async () => {
         try {
@@ -42,15 +54,20 @@ const App = () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ user_id: USER_ID, username: "Player" })
             });
-            const data = await res.json();
+            if (!res.ok) {
+                console.warn('Sync request not ok', res.status);
+                return;
+            }
+            const data = await safeParseJson(res);
+            if (!data) return;
             if(data.status === 'synced') {
                 setGameState(prev => ({
                     ...prev,
-                    balance: parseInt(data.balance),
-                    energy: parseInt(data.energy),
+                    balance: parseInt(data.balance) || prev.balance,
+                    energy: parseInt(data.energy) || prev.energy,
                     tasks: prev.tasks.map(t => ({
                         ...t,
-                        isCompleted: data.completed_tasks.includes(t.id)
+                        isCompleted: Array.isArray(data.completed_tasks) && data.completed_tasks.includes(t.id)
                     }))
                 }));
             }
@@ -59,7 +76,7 @@ const App = () => {
     fetchData();
   }, []);
 
-  // Periodic Sync (Every 15 seconds)
+  // Periodic Sync (Every 15 seconds) - best-effort, ignore errors
   useEffect(() => {
     const syncTimer = setInterval(async () => {
         try {
@@ -72,7 +89,7 @@ const App = () => {
                     energy: gameState.energy 
                 })
             });
-        } catch(e) {}
+        } catch(e) { console.warn('Periodic sync failed', e); }
     }, 15000);
     return () => clearInterval(syncTimer);
   }, [gameState.balance, gameState.energy]);
@@ -94,73 +111,37 @@ const App = () => {
   }, []);
 
   const handleTap = useCallback(() => {
-    if (gameState.energy > 0) {
-      setGameState(prev => ({
-        ...prev,
-        balance: prev.balance + 1,
-        energy: prev.energy - 1
-      }));
-      playClickSound(gameState.isMuted);
+    setGameState(prev => {
+      if (prev.energy <= 0) return prev;
+      playClickSound(prev.isMuted);
       if (navigator.vibrate) navigator.vibrate(10);
-    }
-  }, [gameState.energy, gameState.isMuted]);
+      return ({ ...prev, balance: prev.balance + 1, energy: prev.energy - 1 });
+    });
+  }, []);
 
-  const completeTask = async (taskId: string) => {
-    const task = gameState.tasks.find(t => t.id === taskId);
-    if (!task || task.isCompleted) return;
-
-    try {
-        await fetch(`${API_URL}?action=complete_task`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user_id: USER_ID, task_id: taskId, reward: task.reward })
-        });
-        
-        setGameState(prev => ({
-            ...prev,
-            balance: prev.balance + task.reward,
-            tasks: prev.tasks.map(t => t.id === taskId ? { ...t, isCompleted: true } : t)
-        }));
-        playSuccessSound(gameState.isMuted);
-    } catch(e) { alert("Error completing task"); }
+  const completeTask = (taskId: string) => {
+    setGameState(prev => {
+      const taskIndex = prev.tasks.findIndex(t => t.id === taskId);
+      if (taskIndex === -1 || prev.tasks[taskIndex].isCompleted) return prev;
+      const newTasks = [...prev.tasks];
+      newTasks[taskIndex] = { ...newTasks[taskIndex], isCompleted: true };
+      playSuccessSound(prev.isMuted);
+      return { ...prev, tasks: newTasks, balance: prev.balance + (newTasks[taskIndex].reward || 0) };
+    });
   };
 
-  const pendingTasksCount = gameState.tasks.filter(t => !t.isCompleted).length;
-
   return (
-    <div className="bg-black h-[100dvh] text-white font-sans overflow-hidden flex flex-col antialiased">
-      <main className="flex-1 overflow-hidden relative">
-        {currentTab === 'game' && (
-            <GameTab 
-                gameState={gameState} 
-                handleTap={handleTap} 
-                toggleMute={() => setGameState(p => ({...p, isMuted: !p.isMuted}))}
-                goToAdmin={() => setCurrentTab('admin')}
-                goToShop={() => setCurrentTab('shop')}
-            />
-        )}
-        {currentTab === 'tasks' && <TasksTab gameState={gameState} completeTask={completeTask} t={t} />}
-        {currentTab === 'puzzles' && <PuzzlesTab gameState={gameState} solvePuzzle={async () => true} t={t} />}
-        {currentTab === 'roadmap' && <RoadmapTab t={t} />}
-        {currentTab === 'friends' && <FriendsTab gameState={gameState} t={t} />}
-        {currentTab === 'shop' && <ShopTab gameState={gameState} buyPack={()=>{}} buyNFT={() => {}} t={t} />}
-        {currentTab === 'admin' && (
-            <AdminTab 
-                gameState={gameState} 
-                updateConfig={()=>{}} 
-                addTask={()=>{}} 
-                removeTask={()=>{}} 
-                t={t} 
-            />
-        )}
-      </main>
-
-      <Navigation 
-        currentTab={currentTab} 
-        setTab={setCurrentTab} 
-        pendingTasksCount={pendingTasksCount}
-        t={t}
-      />
+    <div className="app-root h-screen w-screen bg-black text-white">
+      <Navigation currentTab={currentTab} onChange={setCurrentTab} />
+      <div className="content p-4">
+        {currentTab === 'game' && <GameTab gameState={gameState} onTap={handleTap} />}
+        {currentTab === 'tasks' && <TasksTab tasks={gameState.tasks} onComplete={completeTask} />}
+        {currentTab === 'shop' && <ShopTab />}
+        {currentTab === 'admin' && <AdminTab />}
+        {currentTab === 'friends' && <FriendsTab />}
+        {currentTab === 'roadmap' && <RoadmapTab />}
+        {currentTab === 'puzzles' && <PuzzlesTab />}
+      </div>
     </div>
   );
 };

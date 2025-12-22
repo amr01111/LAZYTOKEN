@@ -8,6 +8,15 @@ export default defineConfig(({ mode }) => {
       server: {
         port: 3000,
         host: '0.0.0.0',
+        // Proxy API calls to a local PHP server (run: php -S localhost:8000 -t .)
+        proxy: {
+          '/api.php': {
+            target: 'http://localhost:8000',
+            changeOrigin: true,
+            secure: false,
+            rewrite: (path) => path
+          }
+        }
       },
       plugins: [react()],
       define: {
